@@ -1,0 +1,663 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SPIN - ASD 2011 (reconstruction)</title>
+<!--
+  copied from rupture src/rupture/host/index.html
+  OURS. The browser page of spin: the other half of host_web.cpp.
+  tools/build_web.sh copies it to build/web/index.html beside spin.js,
+  spin.wasm and spin.data.
+
+  o The render size is fixed when the demo starts, so the size menu
+    reloads the page with ?size=WxH or ?size=screen; host_web.cpp's
+    main reads Module.spinWidth and Module.spinHeight.
+  o The demo box is sized so it and the controls fit the window. Under
+    them a text pane as tall as the window scrolls on its own, in five
+    tabs; the page scrolls too, so a reader can move the demo up out
+    of the way to give the pane the whole window. The host takes the
+    mouse wheel over the picture and the demo's keys, so Space and the
+    arrows do not scroll anything; PageUp and PageDown scroll the page.
+  o A black box covers the picture while the data downloads and the
+    demo loads, which happens inside one browser frame, so the demo's
+    own loading screen is not seen (host_web.cpp). The download shows
+    as a percent, from emscripten's "(done/total)" status. When it is
+    in (Module.demoWaiting) the box asks for a click before the load,
+    which holds the page for some seconds (web_prepare). The load
+    cannot repaint the page, so it shows a fixed line and a spinner
+    whose CSS rotation the browser's compositor keeps turning while
+    the load holds the page. When the parts are loaded
+    (Module.demoReady) it asks for a second click, which starts the
+    clock and lets the browser start the music (web_start).
+  o The Muted box and the volume slider call web_set_muted and
+    web_set_volume; every 500 ms they are set from web_muted and
+    web_volume, so M, + and - in the demo show here.
+  o Fullscreen is the browser's: the button, F or Enter; Esc leaves
+    it. host_web.cpp leaves F to the page.
+  o When the demo ends (Module.demoEnded) the host has stopped its
+    frames and its input; the page closes the audio and the WebGL
+    context, so nothing is left running, and the box offers a reload
+    to watch again.
+-->
+<style>
+  html, body { margin: 0; padding: 0; background: #111; color: #999;
+               font: 13px/1.6 "Courier New", monospace; }
+  #wrap { display: flex; flex-direction: column; align-items: center;
+          gap: 8px; padding: 12px 12px 0; }
+  canvas { background: #000; display: block; width: 100%; height: auto;
+           outline: none; }
+  #controls { display: flex; gap: 18px; align-items: center;
+              flex-wrap: wrap; justify-content: center; }
+  #controls select, #controls button {
+    font: inherit; background: #222; color: #ccc; border: 1px solid #444;
+    padding: 2px 8px; }
+  #controls button { cursor: pointer; }
+  #controls input[type=range] { width: 110px; vertical-align: middle; }
+  a { color: #6cf; text-decoration: none; }
+  a:hover { color: #9df; }
+  #stage { position: relative; max-width: 100%; }
+  #cover { position: absolute; left: 0; top: 0; right: 0; bottom: 0;
+           background: #000; display: flex; align-items: center;
+           justify-content: center; color: #888; font-size: 18px;
+           letter-spacing: 4px; text-align: center; }
+  #cover.ready { cursor: pointer; color: #fff; }
+  #spin { width: 28px; height: 28px; margin: 0 auto 16px;
+          border: 3px solid #333; border-top-color: #aaa;
+          border-radius: 50%; display: none; will-change: transform;
+          animation: spin 0.9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #stage:fullscreen { width: 100vw !important; height: 100vh;
+                      background: #000; }
+  #stage:fullscreen canvas { width: 100%; height: 100%;
+                             object-fit: contain; }
+  #stage:-webkit-full-screen { width: 100vw !important; height: 100vh;
+                               background: #000; }
+  #stage:-webkit-full-screen canvas { width: 100%; height: 100%;
+                                      object-fit: contain; }
+
+  #pane { width: 100%; max-width: 92ch; height: calc(100vh - 16px);
+          display: flex; flex-direction: column;
+          border-top: 1px solid #222; }
+  #tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 0 0;
+          border-bottom: 1px solid #333; }
+  #tabs button { font: inherit; letter-spacing: 2px; cursor: pointer;
+                 background: #181818; color: #888; border: 1px solid #333;
+                 border-bottom: none; padding: 4px 12px; }
+  #tabs button.on { background: #222; color: #ddd; border-color: #555; }
+  #pages { flex: 1; overflow-y: auto; padding: 4px 6px 24px;
+           scrollbar-color: #444 #151515; }
+  #pages section { display: none; }
+  #pages section.on { display: block; }
+  #pages h2 { font-size: 13px; color: #ccc; letter-spacing: 2px;
+              font-weight: normal; margin: 16px 0 6px; }
+  #pages p { margin: 0 0 10px; }
+  #pages .lead { color: #bbb; }
+  #pages .note { color: #777; }
+  table.keys { border-collapse: collapse; margin: 0 0 6px; }
+  table.keys td { padding: 0 10px; vertical-align: top; }
+  #pages pre { color: #bbb; margin: 0 0 10px; }
+  #pages ul { margin: 0 0 10px; padding-left: 2ch; }
+  #pages li { margin: 0 0 6px; }
+  table.keys td:first-child { color: #ccc; text-align: right;
+                              white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="stage">
+    <canvas id="canvas" width="1280" height="720" tabindex="-1"
+            oncontextmenu="event.preventDefault()"></canvas>
+    <div id="cover"><div><div id="spin"></div>
+      <div id="status">DOWNLOADING...</div></div></div>
+  </div>
+  <div id="controls">
+    <label>size <select id="size">
+      <option value="1280x720">1280 x 720</option>
+      <option value="1920x1080">1920 x 1080</option>
+      <option value="screen">this screen</option>
+    </select></label>
+    <label><input type="checkbox" id="muted" checked> muted</label>
+    <label>volume <input type="range" id="volume" min="0" max="10"
+                         step="1" value="10"></label>
+    <button id="full">fullscreen</button>
+  </div>
+
+  <div id="pane">
+    <div id="tabs">
+      <button data-tab="keys">KEYS</button>
+      <button data-tab="about">ABOUT</button>
+      <button data-tab="made">HOW IT'S MADE</button>
+      <button data-tab="scenes">BEHIND THE SCENES</button>
+      <button data-tab="tech">TECH ISSUES</button>
+    </div>
+    <div id="pages">
+
+      <section id="tab-keys">
+        <h2>PLAYING</h2>
+        <table class="keys">
+          <tr><td>Space</td><td>pause and resume</td></tr>
+          <tr><td>.</td><td>step one frame</td></tr>
+          <tr><td>G (hold)</td><td>fast forward</td></tr>
+          <tr><td>] [</td><td>skip to the next / previous start point</td></tr>
+          <tr><td>M</td><td>mute and unmute</td></tr>
+          <tr><td>+ -</td><td>volume up and down</td></tr>
+          <tr><td>F, Enter</td><td>fullscreen; Esc leaves it</td></tr>
+          <tr><td>Esc</td><td>end the demo</td></tr>
+        </table>
+        <h2>BEHIND THE SCENES</h2>
+        <table class="keys">
+          <tr><td>1 - 9</td><td>one stage of the picture; again: its second view</td></tr>
+          <tr><td>Ctrl+1 - 9</td><td>add or remove a stage, side by side (where the browser lets the page have them)</td></tr>
+          <tr><td>Z</td><td>nine stages at once</td></tr>
+          <tr><td>X</td><td>four stages at once</td></tr>
+          <tr><td>0</td><td>back to the demo</td></tr>
+        </table>
+        <h2>CAMERA</h2>
+        <table class="keys">
+          <tr><td>C, middle click</td><td>camera mode on and off</td></tr>
+          <tr><td>drag</td><td>look around</td></tr>
+          <tr><td>wheel</td><td>zoom</td></tr>
+          <tr><td>W A S D</td><td>fly (fast)</td></tr>
+          <tr><td>arrows</td><td>fly (slow)</td></tr>
+          <tr><td>right click</td><td>reset the view</td></tr>
+        </table>
+        <h2>THIS PAGE</h2>
+        <table class="keys">
+          <tr><td>PageUp PageDown</td><td>scroll the page: down moves the demo up out of the way and gives this pane the window</td></tr>
+          <tr><td>wheel over text</td><td>scroll this pane, then the page</td></tr>
+        </table>
+      </section>
+
+      <section id="tab-about">
+        <h2>SPIN</h2>
+        <p class="lead">A Windows demo by Andromeda Software Development,
+          first in the demo competition at Assembly 2011. Code by Navis,
+          music by aMUSiC. It draws with OpenGL and GLSL shaders, traces
+          its outlines with OpenCV, and plays "Spin" by aMUSiC.
+          <a href="https://www.pouet.net/prod.php?which=57446">pouet.net</a></p>
+
+        <p>This is not an emulator and not a capture. Every part is a
+          transcription of the original's own code, in C++ on WebGL2, and
+          every shader the demo loads is carried over from the release. It
+          reads the release's own meshes, textures, depth footage and
+          music; where the demo hard-codes a number, so does this.</p>
+
+        <p>The tracing is OpenCV 1.0's own code, the version the demo
+          shipped, carried over and checked against the original library,
+          contour for contour. Browsers draw through a different graphics
+          path from the original's OpenGL, and a handful of places where
+          the demo relied on behaviour the graphics specifications leave
+          open have been pinned down so the picture comes out the same.</p>
+
+        <p class="note">The differences are ours: the music starts muted,
+          the demo's loading screen is not shown, and the fast forward,
+          skips, stages and camera are additions the demo does not have.</p>
+      </section>
+
+      <section id="tab-made">
+        <h2>THE LINES</h2>
+        <p>Nothing in Spin is shown as a shaded 3D model. Every frame the
+          scene is rendered twice, at half size and out of sight, each
+          time with its own camera, through a shader that lights up
+          wherever the surface turns - silhouettes and creases, like an
+          ink outline. That picture is copied back from the graphics card,
+          and OpenCV, a computer vision library, traces it into closed
+          curves. The curves are smoothed, then drawn as ribbons: a dark
+          underline, an orange-to-sand stroke, a paler fill, zig-zag
+          strokes across the smaller shapes for shading, and the glowing
+          blobs that pulse to the music. Because the tracing
+          starts again on every frame, the line wobbles and redraws itself
+          like rotoscoped pencil.</p>
+
+        <h2>THE MORPH</h2>
+        <p>With two scenes traced every frame, the lines are always partway
+          between them - as Navis puts it, "a man 'becomes' another man by
+          geometrical interpolation of the curves". The hard part is
+          deciding which curve of one scene goes with which of the other,
+          since both sets change size from frame to frame and can even be
+          empty. Navis describes matching curves by shape, size and
+          position; the shipped code uses a simpler rule, sorting both sets
+          by length and pairing them by rank, the longest with the longest.
+          So when a shape appears or disappears, the pairs reshuffle and
+          strokes leap across the screen - part of the look. A wipe runs
+          along each line as the blend shifts, so a stroke slides from one
+          scene's outline to the other's about a hundred points at a
+          time.</p>
+
+        <h2>THE PARTICLES</h2>
+        <p>The particles are not simulated objects. A fixed grid of 102,480
+          points - one every third pixel of a 1280 x 720 screen, built once
+          at load - is drawn several times a frame, each time with a
+          different random seed. For every point, a shader looks up the
+          rendered scene underneath it, its colour, surface direction and
+          depth, and moves, sizes and fades the point from that; points
+          over empty background are thrown away. The scene is a stencil
+          the particles fill, which is why, in his words, "the camera work
+          is quite clever so as to hide the fact that the effect is more
+          2D than 3D".</p>
+
+        <h2>THE KINECT</h2>
+        <p>The man seen in profile, from 0:52 to 1:06, is different again:
+          real depth footage from a Kinect camera, 670 frames of it, drawn
+          as points and shaken by a recorded hand-held camera move.</p>
+
+        <p class="note">Quotes from Navis's
+          <a href="https://www.pouet.net/prod.php?post=574994">comment on
+          pouet.net</a>.</p>
+      </section>
+
+      <section id="tab-scenes">
+        <p class="lead">Spin builds every frame in stages, most of them
+          pictures you never see. The number keys show them, live, as the
+          demo plays; the window title names what is on screen. Pause
+          (Space) and step (.) work as usual, so a single frame can be
+          taken apart.</p>
+        <table class="keys">
+          <tr><td>1 - 9</td><td>one stage, full screen</td></tr>
+          <tr><td>the same key</td><td>its second view, where it has one; once more, back to the demo</td></tr>
+          <tr><td>Ctrl + 1 - 9</td><td>add or remove a stage; the stages chosen sit side by side, in a grid of up to nine (some browsers keep Ctrl + a digit for switching tabs)</td></tr>
+          <tr><td>Z</td><td>nine stages at once, chosen to tell the story; again to go back</td></tr>
+          <tr><td>X</td><td>four stages at once; again to go back</td></tr>
+          <tr><td>0</td><td>back to the demo</td></tr>
+        </table>
+        <p>The stages depend on which part is running. Most of the demo is
+          the lines and particles part; from 0:52 to 1:06 the Kinect part
+          runs, with stages of its own.</p>
+
+        <h2>THE LINES AND PARTICLES PART</h2>
+        <table class="keys">
+          <tr><td>1</td><td>Outline geometry. The scene rendered at half size for the outline pass, its surfaces coloured by the direction they face. Second view: the other scene - Spin renders two, each with its own camera, and morphs between them.</td></tr>
+          <tr><td>2</td><td>Edge image. The outline pass's result: white where a surface turns sharply - silhouettes and creases. This is the picture handed to OpenCV. Second view: the other scene's.</td></tr>
+          <tr><td>3</td><td>Raw contours. The curves OpenCV traced from both edge images, as plain lines: the first scene's in orange, the second's in cyan. Second view: the pairs - the curves the morph matches, longest with longest, each pair in a colour of its own.</td></tr>
+          <tr><td>4</td><td>Styled lines. The finished lines on black: smoothed, morphed between the two scenes, and drawn as ribbons with their beat pulses, zig-zags and glowing blobs.</td></tr>
+          <tr><td>5</td><td>G-buffer colour. The full-size render of the scene, textured, from which the particles take their colour.</td></tr>
+          <tr><td>6</td><td>G-buffer normals. The same render's surface directions, which the particles and the shading read. Second view: its depth, in grey.</td></tr>
+          <tr><td>7</td><td>Particles. The particle passes alone: a fixed grid of points that lights up wherever the scene was rendered.</td></tr>
+          <tr><td>8</td><td>Glow. The bright parts, picked out and blurred at quarter size, to be added back as a glow.</td></tr>
+          <tr><td>9</td><td>Before post. The frame put together - shading, lines, particles - before the final blur and glow passes.</td></tr>
+          <tr><td>Z</td><td>Outline geometry for both scenes, the edge image, the raw contours and their pairs, the styled lines, the G-buffer colour, the particles, and the finished frame.</td></tr>
+          <tr><td>X</td><td>Outline geometry, the pairs, the particles and the finished frame.</td></tr>
+        </table>
+
+        <h2>THE KINECT PART (0:52 - 1:06)</h2>
+        <table class="keys">
+          <tr><td>1</td><td>Depth image. One frame of the recorded Kinect depth footage, as the demo reads it: distance from the camera, kept to a band around the man's head and shoulders.</td></tr>
+          <tr><td>2</td><td>Depth points. The footage drawn as points.</td></tr>
+          <tr><td>3</td><td>Points and sparks. The points with the sparks streaming off the surface, shaken by the recorded hand-held camera move.</td></tr>
+          <tr><td>4</td><td>Lit. After the shading pass.</td></tr>
+          <tr><td>5</td><td>With particles. With the particle passes added over it.</td></tr>
+          <tr><td>6</td><td>Glow. The bright parts, blurred at quarter size, for the glow.</td></tr>
+          <tr><td>7 - 9</td><td>Nothing: the Kinect part has six stages.</td></tr>
+          <tr><td>Z</td><td>All six stages and the finished frame.</td></tr>
+          <tr><td>X</td><td>The depth image, points and sparks, the particles, and the finished frame.</td></tr>
+        </table>
+      </section>
+
+      <section id="tab-tech">
+        <h2>WHY SPIN NEVER LOOKS QUITE THE SAME</h2>
+        <p class="lead">SPIN was written against one vendor's OpenGL driver
+          in 2011, and it checks nothing. It never tests an extension, never
+          asks whether a shader compiled or a program linked, and has no
+          fallback path. Whatever the driver does with a call - draw it,
+          reject it, or quietly do something slightly different - is what
+          ends up on screen. A driver that follows the specification more
+          strictly than NVIDIA's of 2011, or one that has changed in the
+          years since, gives a different picture, and the demo carries on
+          regardless.</p>
+        <p>Rebuilding SPIN from its own code - a C++ port of the executable,
+          plus the demo's own GLSL - meant finding each of those places.
+          Here they are, roughly in order of how much of the picture they
+          cost.</p>
+
+        <h2>1. THE VANISHING RHINO AND CHEETAHS</h2>
+        <p>On a current NVIDIA driver the rhino and the cheetahs are missing
+          from most of their frames, flickering in for about half a second
+          in every 2.4. Each animal keeps every frame of its animation in
+          one vertex array, and a frame is drawn as a range of indices into
+          it:</p>
+        <pre>  rhino     2,820 vertices a frame, 108 frames
+  cheetah   2,944 vertices a frame, 160 frames</pre>
+        <p>From frame 23 of the rhino and 22 of the cheetah the indices pass
+          65,535, the largest a 16-bit index holds. Every frame below that
+          line draws; every frame above it draws nothing, with no GL error
+          and no debug message. The call is glDrawElementsInstancedEXT with
+          one instance, from client-side arrays; replacing it with plain
+          glDrawElements - which the extension defines as the same draw -
+          brings the animals back in every frame. Videos from 2011 show
+          them throughout, so the driver changed, not the demo. Which part
+          of that combination the driver mishandles is not known.</p>
+        <p>The damage spreads: the outline morph pairs one scene's curves
+          with the other's by size, so with an animal gone from one pass its
+          lines pair with something else and scatter across the screen.</p>
+
+        <h2>2. NO PENCIL LINES AT ALL</h2>
+        <p>Two post-processing shaders declare #version 120 and define a
+          macro over nine lines joined by backslashes. GLSL has no line
+          continuation before version 4.20. NVIDIA's compiler accepted it;
+          a compiler that follows the specification rejects both files, and
+          since the demo never checks, the programs simply do not exist.
+          With both rejected the pencil lines vanish, the blue ink scenes
+          turn white and the shaded particles become black and white
+          noise. The fix is one line; it changes nothing on a driver that
+          accepted the original.</p>
+
+        <h2>3. THE RHINO ROOM WASHED OUT</h2>
+        <p>The line shading compares each pixel's surface direction with a
+          blur of its neighbours':</p>
+        <pre>  lig = 1.0 - dot(blurred, mine);
+  lig = pow(lig, 2.5);</pre>
+        <p>On a flat face the two are equal and lig should be 0, but the
+          directions are stored in 8 bits and 128 decodes to 0.0039, not 0,
+          so lig comes out about -0.00003. GLSL leaves pow of a negative
+          number undefined. NVIDIA's OpenGL gives 0 and the faces are black,
+          as in the original; ANGLE on Direct3D 11, which browsers on
+          Windows run WebGL on, gives a large value, and the rhino room
+          turned white and blue. Here it is pow(max(lig, 0.0), 2.5),
+          NVIDIA's answer made the defined one - on NVIDIA the frames are
+          identical either way.</p>
+
+        <h2>4. WHAT NVIDIA'S COMPILER FORGAVE</h2>
+        <ul>
+          <li>An int where a float belongs: fss*=-1, an int multiplied into
+            a float. Desktop GLSL 1.20 converts it; WebGL 2's GLSL ES 3.00
+            refuses it. Here it is -1.0.</li>
+          <li>Very long shaders: one reads its texture 361 times in nested
+            loops, another runs a 121-tap blur and throws the result away.
+            A compiler of the time that kept dead code or unrolled the
+            loops could hit an instruction limit and fail the program.</li>
+          <li>Texture reads in a vertex shader, a depth texture among them,
+            for the particles - most of the picture. In 2011 some chips had
+            no vertex texture units, and NVIDIA's GeForce 6 and 7 could only
+            fetch float formats there.</li>
+        </ul>
+
+        <h2>5. STATE OUTSIDE THE SPECIFICATION</h2>
+        <ul>
+          <li>A depth blit from a 32-bit buffer into a 24-bit texture: an
+            error by the specification, converted by NVIDIA. A strict driver
+            leaves the texture as it was, and every pass that reads depth
+            sees that instead.</li>
+          <li>Render targets start as random noise. Where a pass fails, the
+            noise or the previous frame shows through, depending on the
+            driver.</li>
+          <li>A matrix stack that overflows. One function pushes the
+            modelview stack and pops the texture stack, leaking a level five
+            times a frame, so the 32-deep stack is full by the fifth frame
+            and the matrices used are whatever is left on it. A driver with
+            a deeper stack draws with other matrices. The port overflows a
+            32-deep stack the same way.</li>
+          <li>GL_CLAMP on the render targets, which blends samples at the
+            edge with black - or, on some NVIDIA settings, does not. The
+            faint line it leaves along the frame's edge gets traced as
+            extra contours and changes the shapes of the strokes.</li>
+        </ul>
+
+        <h2>6. MODERNISING A 2011 OPENGL PROGRAM</h2>
+        <p>This runs on OpenGL 3.3 core on the desktop and WebGL 2 in the
+          browser, and neither has what Spin leaned on: no fixed-function
+          pipeline, no built-in shader state, no GL_CLAMP, no depth
+          textures read as grey, no line or point smoothing, no unsized
+          texture formats. The shader files are kept as the release has
+          them, and a table rewrites each as it loads - gl_ModelViewMatrix
+          and the rest become values the port supplies. The matrix stacks,
+          glBegin and display lists are emulated. The OpenCV 1.0 DLLs are
+          replaced by the few OpenCV source files the demo reaches, tested
+          against the release's own DLLs for identical contours.</p>
+
+        <h2>7. WHAT WEBGL 2 REFUSES</h2>
+        <ul>
+          <li>Depth textures: a 24-bit one must be made as unsigned int, and
+            one filtered with GL_LINEAR silently reads as 0.</li>
+          <li>Draw buffers: entry i must be attachment i or none.</li>
+          <li>No texture swizzle, no glClearDepth (only glClearDepthf), and
+            glReadPixels in RGBA only - the picture handed to the tracer is
+            repacked to the RGB OpenCV expects.</li>
+          <li>Reading a texture while drawing into it is an error, where
+            desktop drivers mostly let it pass.</li>
+          <li>File names are case-sensitive.</li>
+        </ul>
+
+        <h2>8. MATCHING THE ORIGINAL EXACTLY</h2>
+        <ul>
+          <li>Precision. The 2011 compiler did its floating point on the x87
+            at 53 bits, rounding to float only when a value was stored.
+            The port computes in double in the original's order and rounds
+            where it stored, so the scene clocks match to the last bit all
+            the way through.</li>
+          <li>The clocks are paths, not formulas: each frame's step depends
+            on the clock itself, so they are summed frame by frame from the
+            start, and the skip keys replay them.</li>
+          <li>The bugs are kept - the overflowing stack, the morph that
+            pairs with the wrong pass's largest curve, the last line that is
+            never drawn - because the picture depends on them.</li>
+          <li>The noise textures and the traced contours are the original's,
+            texel for texel and contour for contour.</li>
+        </ul>
+
+        <h2>9. WHY IT STILL DIFFERS A LITTLE</h2>
+        <p>With the original's vanishing animals fixed and its clamp set to
+          match, most of the show agrees with this to a fraction of a grey
+          level per pixel. What remains:</p>
+        <ul>
+          <li>The particles after about 4:42, where they start to move, grow
+            and change colour with what they read, so tiny differences show.
+            The matrices differ in their last digit - 0.999573648 against
+            0.999573588 - because the original's driver multiplied them in
+            an order of its own, which a program cannot see.</li>
+          <li>The Kinect points: the same points at the same coordinates,
+            but they cover slightly fewer pixels and come out about 70% as
+            bright. Not yet explained; how points rasterise into a
+            multisampled target is among the least specified parts of
+            OpenGL.</li>
+          <li>The frame's edge, where this clamps to the edge and the
+            original blends with black.</li>
+          <li>GPU rounding: two runs on the same card differ by 1 in a few
+            hundred values.</li>
+          <li>In the browser, Direct3D under ANGLE rasterises lines and
+            points by its own rules, and a few frames differ more.</li>
+        </ul>
+      </section>
+
+    </div>
+  </div>
+</div>
+<script>
+  (function () {
+    var stage = document.getElementById('stage');
+    var canvas = document.getElementById('canvas');
+    var cover = document.getElementById('cover');
+    var status = document.getElementById('status');
+    var spin = document.getElementById('spin');
+    var menu = document.getElementById('size');
+    var muted = document.getElementById('muted');
+    var volume = document.getElementById('volume');
+    var full = document.getElementById('full');
+    var controls = document.getElementById('controls');
+    var tabs = document.querySelectorAll('#tabs button');
+    var m = /[?&]size=([0-9]+x[0-9]+|screen)/.exec(location.search);
+    var choice = m ? m[1] : '1280x720';
+    var w = 1280, h = 720, d, i, waiting = false, preparing = false, ready = false,
+        started = false, ended = false, mod, pollId;
+
+    if (choice === 'screen') {
+      w = Math.round(screen.width * (window.devicePixelRatio || 1));
+      h = Math.round(screen.height * (window.devicePixelRatio || 1));
+      menu.options[2].textContent = 'this screen (' + w + ' x ' + h + ')';
+    } else {
+      d = choice.split('x');
+      w = parseInt(d[0], 10);
+      h = parseInt(d[1], 10);
+    }
+    if (!(w >= 320 && h >= 200 && w <= 4096 && h <= 4096)) {
+      w = 1280;
+      h = 720;
+      choice = '1280x720';
+    }
+    if (choice !== '1280x720' && choice !== '1920x1080' && choice !== 'screen') {
+      menu.add(new Option(w + ' x ' + h, choice), 0);
+    }
+    menu.value = choice;
+    canvas.width = w;
+    canvas.height = h;
+
+    /* The demo box as large as the window allows with the controls and the tab row under it. */
+    function fit() {
+      var room = window.innerHeight - controls.offsetHeight - 70;
+      var bw = Math.min(window.innerWidth - 24, Math.max(room, 150) * w / h);
+      stage.style.width = Math.floor(bw) + 'px';
+    }
+    /* One tab shown, its button lit; the choice kept for the next visit where the browser allows. */
+    function show(name) {
+      for (i = 0; i < tabs.length; i++) {
+        tabs[i].className = tabs[i].getAttribute('data-tab') === name ? 'on' : '';
+        document.getElementById('tab-' + tabs[i].getAttribute('data-tab')).className =
+          tabs[i].getAttribute('data-tab') === name ? 'on' : '';
+      }
+      document.getElementById('pages').scrollTop = 0;
+      try {
+        localStorage.setItem('spinTab', name);
+      } catch (e) {
+      }
+    }
+    function isFull() {
+      return document.fullscreenElement || document.webkitFullscreenElement;
+    }
+    function toggle() {
+      if (isFull()) {
+        (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+      } else {
+        (stage.requestFullscreen || stage.webkitRequestFullscreen).call(stage);
+      }
+    }
+    /* The page's box and slider into the demo. */
+    function push() {
+      if (ready) {
+        mod._web_set_muted(muted.checked ? 1 : 0);
+        mod._web_set_volume(parseInt(volume.value, 10));
+      }
+    }
+    /* The demo's mute and volume onto the page, as M, + and - change them. */
+    function poll() {
+      if (document.activeElement !== volume) {
+        volume.value = mod._web_volume();
+      }
+      muted.checked = mod._web_muted() !== 0;
+    }
+    function start() {
+      if (ended) {
+        location.reload();
+        return;
+      }
+      if (waiting && !preparing) {
+        preparing = true;
+        cover.className = '';
+        spin.style.display = 'block';
+        status.textContent = 'PREPARING - ABOUT 10 SECONDS';
+        mod._web_prepare();
+        return;
+      }
+      if (!ready || started) {
+        return;
+      }
+      started = true;
+      cover.style.display = 'none';
+      mod._web_start();
+      canvas.focus();
+    }
+
+    for (i = 0; i < tabs.length; i++) {
+      tabs[i].addEventListener('click', function () {
+        show(this.getAttribute('data-tab'));
+        this.blur();
+      });
+    }
+    try {
+      show(localStorage.getItem('spinTab') || 'keys');
+    } catch (e) {
+      show('keys');
+    }
+    if (!document.querySelector('#tabs button.on')) {
+      show('keys');
+    }
+    menu.addEventListener('change', function () {
+      location.search = '?size=' + menu.value;
+    });
+    muted.addEventListener('change', function () {
+      push();
+      muted.blur();
+    });
+    volume.addEventListener('input', push);
+    volume.addEventListener('change', function () {
+      volume.blur();
+    });
+    full.addEventListener('click', function () {
+      toggle();
+      full.blur();
+    });
+    cover.addEventListener('click', start);
+    window.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' ||
+          ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.altKey && !e.metaKey)) {
+        toggle();
+      }
+    });
+    window.addEventListener('resize', fit);
+    fit();
+
+    mod = window.Module = {
+      spinWidth: w,
+      spinHeight: h,
+      demoWaiting: function () {
+        waiting = true;
+        cover.className = 'ready';
+        spin.style.display = 'none';
+        status.textContent = 'CLICK TO LOAD MESHES';
+      },
+      demoReady: function () {
+        ready = true;
+        push();
+        pollId = setInterval(poll, 500);
+        cover.className = 'ready';
+        spin.style.display = 'none';
+        status.textContent = 'CLICK TO START DEMO';
+      },
+      demoEnded: function () {
+        var gl = canvas.getContext('webgl2');
+        var lose = gl && gl.getExtension('WEBGL_lose_context');
+
+        ended = true;
+        clearInterval(pollId);
+        if (mod.spinMusic && mod.spinMusic.ctx) {
+          mod.spinMusic.ctx.close();
+        }
+        if (lose) {
+          lose.loseContext();
+        }
+        status.textContent = 'THE END - CLICK TO WATCH AGAIN';
+        cover.className = 'ready';
+        cover.style.display = '';
+      },
+      canvas: canvas,
+      print: function (t) { console.log(t); },
+      printErr: function (t) { console.error(t); },
+      /* The download as a percent; after it, the short wait until the demo asks for the click. */
+      setStatus: function (t) {
+        var n = /\((\d+)\/(\d+)\)/.exec(t || '');
+
+        if (waiting) {
+          return;
+        }
+        if (/download/i.test(t || '') && n && parseInt(n[2], 10) > 0) {
+          status.textContent = 'DOWNLOADING ' +
+            Math.floor(100 * parseInt(n[1], 10) / parseInt(n[2], 10)) + '%';
+        } else if (!/download/i.test(t || '') || /complete/i.test(t)) {
+          status.textContent = 'DOWNLOADED';
+        }
+      }
+    };
+  })();
+</script>
+<script async src="spin.js"></script>
+</body>
+</html>
