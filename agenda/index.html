@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agenda circling forth - Fairlight &amp; CNCD, Breakpoint 2010 (reconstruction)</title>
+<!--
+  OURS. The browser page of the port: the other half of host_web.cpp.
+  tools/build_web.sh copies it to build/web/index.html beside agenda.js,
+  agenda.wasm and agenda.data.
+
+  o The render size is fixed when the demo starts, so the size menu
+    reloads the page with ?size=WxH or ?size=screen (the largest 16:9
+    size in the screen's pixels); host_web.cpp's main reads
+    Module.agendaWidth and Module.agendaHeight. Every size is 16:9, the
+    demo's projection.
+  o A black cover is over the picture while the package downloads,
+    with its percent from emscripten's "(done/total)" status. When it
+    is in (Module.demoWaiting) the cover asks for a click, which starts
+    the sound (a browser lets it start only from a click) and the load
+    (web_start). The load holds the page for its seconds, so the cover
+    shows a fixed line and a spinner the browser's compositor turns on
+    its own; at Module.demoLoaded it goes and the demo runs.
+  o The music starts muted at 50% (the box's and the slider's defaults
+    and Module.agendaMuted and agendaVolume, which main reads; the
+    click sends the box and the slider again, so they always agree).
+    The Muted box and the Volume slider call web_set_music. The demo
+    calls Module.demoMusic whenever M, + or - change them, so they
+    show here at once.
+  o Fullscreen is the browser's: the button or F; Esc leaves it. The
+    host leaves F to the page.
+  o When the demo ends (Module.demoEnded), at its end or on Escape, the
+    host has stopped its frames and its input; the page closes the
+    audio and the WebGL context and offers a reload.
+-->
+<style>
+  html, body { margin: 0; padding: 0; background: #111; color: #999;
+               font: 13px/1.6 "Courier New", monospace; }
+  #wrap { display: flex; flex-direction: column; align-items: center;
+          gap: 8px; padding: 12px 12px 0; }
+  canvas { background: #000; display: block; width: 100%; height: auto;
+           outline: none; }
+  #controls { display: flex; gap: 18px; align-items: center;
+              flex-wrap: wrap; justify-content: center; }
+  #controls select, #controls button {
+    font: inherit; background: #222; color: #ccc; border: 1px solid #444;
+    padding: 2px 8px; }
+  #controls button { cursor: pointer; }
+  #controls input[type=range] { width: 110px; vertical-align: middle; }
+  #percent { display: inline-block; width: 4ch; text-align: right; }
+  a { color: #6cf; text-decoration: none; }
+  a:hover { color: #9df; }
+  #stage { position: relative; max-width: 100%; }
+  #cover { position: absolute; left: 0; top: 0; right: 0; bottom: 0;
+           background: #000; display: flex; align-items: center;
+           justify-content: center; color: #888; font-size: 18px;
+           letter-spacing: 4px; text-align: center; }
+  #cover.ready { cursor: pointer; color: #fff; }
+  #spin { width: 28px; height: 28px; margin: 0 auto 16px;
+          border: 3px solid #333; border-top-color: #aaa;
+          border-radius: 50%; display: none; will-change: transform;
+          animation: spin 0.9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #stage:fullscreen { width: 100vw !important; height: 100vh;
+                      background: #000; }
+  #stage:fullscreen canvas { width: 100%; height: 100%;
+                             object-fit: contain; }
+  #stage:-webkit-full-screen { width: 100vw !important; height: 100vh;
+                               background: #000; }
+  #stage:-webkit-full-screen canvas { width: 100%; height: 100%;
+                                      object-fit: contain; }
+
+  #pane { width: 100%; max-width: 92ch; height: calc(100vh - 16px);
+          display: flex; flex-direction: column;
+          border-top: 1px solid #222; }
+  #tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 0 0;
+          border-bottom: 1px solid #333; }
+  #tabs button { font: inherit; letter-spacing: 2px; cursor: pointer;
+                 background: #181818; color: #888; border: 1px solid #333;
+                 border-bottom: none; padding: 4px 12px; }
+  #tabs button.on { background: #222; color: #ddd; border-color: #555; }
+  #pages { flex: 1; overflow-y: auto; padding: 4px 6px 24px;
+           scrollbar-color: #444 #151515; }
+  #pages section { display: none; }
+  #pages section.on { display: block; }
+  #pages h2 { font-size: 13px; color: #ccc; letter-spacing: 2px;
+              font-weight: normal; margin: 16px 0 6px; }
+  #pages p { margin: 0 0 10px; }
+  #pages .lead { color: #bbb; }
+  #pages .note { color: #777; }
+  table.keys { border-collapse: collapse; margin: 0 0 6px; }
+  table.keys td { padding: 0 10px; vertical-align: top; }
+  table.keys td:first-child { color: #ccc; text-align: right;
+                              white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="stage">
+    <canvas id="canvas" width="1280" height="720" tabindex="-1"
+            oncontextmenu="event.preventDefault()"></canvas>
+    <div id="cover"><div><div id="spin"></div>
+      <div id="status">DOWNLOADING...</div></div></div>
+  </div>
+  <div id="controls">
+    <label>size <select id="size">
+      <option value="960x540">960 x 540</option>
+      <option value="1280x720">1280 x 720</option>
+      <option value="1600x900">1600 x 900</option>
+      <option value="1920x1080">1920 x 1080</option>
+      <option value="2560x1440">2560 x 1440</option>
+      <option value="screen">this screen</option>
+    </select></label>
+    <label><input type="checkbox" id="muted" checked> muted</label>
+    <label>volume <input type="range" id="volume" min="0" max="10"
+                         step="1" value="5"> <span id="percent">50%</span></label>
+    <button id="full">fullscreen</button>
+  </div>
+
+  <div id="pane">
+    <div id="tabs">
+      <button data-tab="keys">KEYS</button>
+      <button data-tab="about">ABOUT</button>
+    </div>
+    <div id="pages">
+
+      <section id="tab-keys">
+        <h2>THE DEMO</h2>
+        <table class="keys">
+          <tr><td>Space</td><td>pause / resume</td></tr>
+          <tr><td>.</td><td>frame step, while paused</td></tr>
+          <tr><td>G</td><td>hold to fast forward, 4x; Shift+G 8x</td></tr>
+          <tr><td>]</td><td>the next scene</td></tr>
+          <tr><td>[</td><td>the previous scene</td></tr>
+          <tr><td>M</td><td>mute the music</td></tr>
+          <tr><td>+ / -</td><td>adjust the volume</td></tr>
+          <tr><td>F</td><td>fullscreen; Esc leaves it</td></tr>
+          <tr><td>Esc</td><td>end the demo</td></tr>
+        </table>
+        <h2>THE FREE CAMERA</h2>
+        <table class="keys">
+          <tr><td>C</td><td>toggle the camera (or middle mouse click)</td></tr>
+          <tr><td>W and S</td><td>forward and back</td></tr>
+          <tr><td>A and D</td><td>left and right</td></tr>
+          <tr><td>Q and E</td><td>down and up</td></tr>
+          <tr><td>the arrows</td><td>the same as WASD at a quarter of the speed</td></tr>
+          <tr><td>Shift</td><td>move four times faster</td></tr>
+          <tr><td>mouse drag</td><td>look round</td></tr>
+          <tr><td>mouse wheel</td><td>zoom; Ctrl+wheel the camera speed</td></tr>
+          <tr><td>R</td><td>reset to the demo's camera (or right mouse click)</td></tr>
+        </table>
+        <h2>BEHIND THE SCENES - THE FRAME'S RENDER TARGETS</h2>
+        <table class="keys">
+          <tr><td>1 .. 9</td><td>switch between groups of views</td></tr>
+          <tr><td>Z</td><td>nine panels, 3 x 3</td></tr>
+          <tr><td>X</td><td>four panels, 2 x 2</td></tr>
+          <tr><td>Shift+Z, X</td><td>that layout back to its starting views</td></tr>
+          <tr><td>1 .. 9</td><td>with panels: a different view for that panel</td></tr>
+          <tr><td>Shift+digit</td><td>the previous view</td></tr>
+          <tr><td>Ctrl+digit</td><td>the next group; Ctrl+Shift+digit the previous group</td></tr>
+          <tr><td>V</td><td>enlarge the view under the cursor</td></tr>
+          <tr><td>0</td><td>the demo image</td></tr>
+        </table>
+        <p class="note">The groups: 1 geometry, 2 spawn source, 3 spawning,
+          4 particles, 5 forces, 6 depth sort, 7 light, 8 composition,
+          9 post-processing. The window title names what each panel
+          shows.</p>
+      </section>
+
+      <section id="tab-about">
+        <h2>AGENDA CIRCLING FORTH</h2>
+        <p class="lead">A Windows demo by Fairlight &amp; CNCD, a
+          co-production of the two groups, released at Breakpoint 2010.
+          Visuals by Destop and Smash, music by Varia. It is drawn with
+          Direct3D 9 and HLSL entirely from points: "We chose 0 polygons.
+          (and lots of shaders.) (and millions and millions of points.)"
+          <a href="https://www.pouet.net/prod.php?which=54603">pouet.net</a></p>
+
+        <p>This is not an emulator and not a capture. It is a
+          reconstruction from the demo's own code: the engine's node
+          graph, its particle systems, lighting and post-processing,
+          transcribed function by function into C++ and drawn with WebGL
+          2, and every shader carried over from the compiled effects the
+          release holds. It reads the demo's own project file, scenes,
+          objects, textures and music out of the release's archive; where
+          the demo has a number, so does this.</p>
+
+        <p>The browser always draws in step with the screen, so there is
+          no vsync choice here.</p>
+
+        <p class="note">The differences are ours: the loading screen, the
+          free camera, the behind-the-scenes view, the fast forward and the
+          scene skips are additions the demo does not have.</p>
+      </section>
+
+    </div>
+  </div>
+</div>
+<script>
+  (function () {
+    var stage = document.getElementById('stage');
+    var canvas = document.getElementById('canvas');
+    var cover = document.getElementById('cover');
+    var status = document.getElementById('status');
+    var spin = document.getElementById('spin');
+    var menu = document.getElementById('size');
+    var muted = document.getElementById('muted');
+    var volume = document.getElementById('volume');
+    var percent = document.getElementById('percent');
+    var full = document.getElementById('full');
+    var controls = document.getElementById('controls');
+    var tabs = document.querySelectorAll('#tabs button');
+    var m = /[?&]size=([0-9]+x[0-9]+|screen)/.exec(location.search);
+    var choice = m ? m[1] : '1280x720';
+    var w = 1280, h = 720, d, i, sw, sh, waiting = false, started = false,
+        loaded = false, ended = false, mod;
+
+    /* The size: the menu's, or the largest 16:9 inside the screen's pixels. */
+    if (choice === 'screen') {
+      sw = Math.round(screen.width * (window.devicePixelRatio || 1));
+      sh = Math.round(screen.height * (window.devicePixelRatio || 1));
+      w = Math.min(sw, Math.floor(sh * 16 / 9));
+      h = Math.floor(w * 9 / 16);
+      menu.options[menu.options.length - 1].textContent = 'this screen (' + w + ' x ' + h + ')';
+    } else {
+      d = choice.split('x');
+      w = parseInt(d[0], 10);
+      h = parseInt(d[1], 10);
+    }
+    if (!(w >= 320 && h >= 180 && w <= 4096 && h <= 4096)) {
+      w = 1280;
+      h = 720;
+      choice = '1280x720';
+    }
+    menu.value = choice;
+    if (menu.value !== choice) {
+      menu.add(new Option(w + ' x ' + h, choice), 0);
+      menu.value = choice;
+    }
+    canvas.width = w;
+    canvas.height = h;
+
+    /* The demo box as large as the window allows with the controls and the tab row under it. */
+    function fit() {
+      var room = window.innerHeight - controls.offsetHeight - 70;
+      var bw = Math.min(window.innerWidth - 24, Math.max(room, 150) * w / h);
+      stage.style.width = Math.floor(bw) + 'px';
+    }
+    /* One tab shown, its button lit; the choice kept for the next visit where the browser allows. */
+    function show(name) {
+      for (i = 0; i < tabs.length; i++) {
+        tabs[i].className = tabs[i].getAttribute('data-tab') === name ? 'on' : '';
+        document.getElementById('tab-' + tabs[i].getAttribute('data-tab')).className =
+          tabs[i].getAttribute('data-tab') === name ? 'on' : '';
+      }
+      document.getElementById('pages').scrollTop = 0;
+      try {
+        localStorage.setItem('agendaTab', name);
+      } catch (e) {
+      }
+    }
+    function isFull() {
+      return document.fullscreenElement || document.webkitFullscreenElement;
+    }
+    function toggle() {
+      if (isFull()) {
+        (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+      } else {
+        (stage.requestFullscreen || stage.webkitRequestFullscreen).call(stage);
+      }
+    }
+    function showVolume() {
+      percent.textContent = (parseInt(volume.value, 10) * 10) + '%';
+    }
+    /* The page's box and slider into the demo. */
+    function push() {
+      showVolume();
+      if (mod._web_set_music) {
+        mod._web_set_music(muted.checked ? 1 : 0, parseInt(volume.value, 10));
+      }
+    }
+    /* The cover's click: the sound and the load (web_start); after the end, a reload. */
+    function start() {
+      if (ended) {
+        location.reload();
+        return;
+      }
+      if (!waiting || started) {
+        return;
+      }
+      started = true;
+      cover.className = '';
+      spin.style.display = 'block';
+      status.textContent = 'LOADING - ABOUT 20 SECONDS';
+      push();
+      mod._web_start();
+      canvas.focus();
+    }
+
+    for (i = 0; i < tabs.length; i++) {
+      tabs[i].addEventListener('click', function () {
+        show(this.getAttribute('data-tab'));
+        this.blur();
+      });
+    }
+    try {
+      show(localStorage.getItem('agendaTab') || 'keys');
+    } catch (e) {
+      show('keys');
+    }
+    if (!document.querySelector('#tabs button.on')) {
+      show('keys');
+    }
+    menu.addEventListener('change', function () {
+      location.search = '?size=' + menu.value;
+    });
+    muted.addEventListener('change', function () {
+      push();
+      muted.blur();
+    });
+    volume.addEventListener('input', push);
+    volume.addEventListener('change', function () {
+      volume.blur();
+    });
+    full.addEventListener('click', function () {
+      toggle();
+      full.blur();
+    });
+    cover.addEventListener('click', start);
+    window.addEventListener('keydown', function (e) {
+      if (e.code === 'KeyF' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        toggle();
+      }
+    });
+    window.addEventListener('resize', fit);
+    fit();
+    showVolume();
+
+    mod = window.Module = {
+      agendaWidth: w,
+      agendaHeight: h,
+      agendaMuted: true,
+      agendaVolume: 5,
+      demoWaiting: function () {
+        waiting = true;
+        cover.className = 'ready';
+        spin.style.display = 'none';
+        status.textContent = 'CLICK TO START';
+      },
+      demoLoaded: function () {
+        loaded = true;
+        cover.style.display = 'none';
+        canvas.focus();
+      },
+      /* M, + and - in the demo, onto the box and the slider. */
+      demoMusic: function (isMuted, tenths) {
+        muted.checked = isMuted !== 0;
+        if (document.activeElement !== volume) {
+          volume.value = tenths;
+        }
+        showVolume();
+      },
+      demoFailed: function (text) {
+        status.textContent = text.toUpperCase();
+        spin.style.display = 'none';
+      },
+      demoEnded: function () {
+        var gl = canvas.getContext('webgl2');
+        var lose = gl && gl.getExtension('WEBGL_lose_context');
+
+        ended = true;
+        if (mod.agendaAudio) {
+          mod.agendaAudio.close();
+        }
+        if (lose) {
+          lose.loseContext();
+        }
+        status.textContent = 'THE END - CLICK TO WATCH AGAIN';
+        spin.style.display = 'none';
+        cover.className = 'ready';
+        cover.style.display = '';
+      },
+      canvas: canvas,
+      print: function (t) { console.log(t); },
+      printErr: function (t) { console.error(t); },
+      /* The download as a percent; after it, the short wait until the demo asks for the click. */
+      setStatus: function (t) {
+        var n = /\((\d+)\/(\d+)\)/.exec(t || '');
+
+        if (waiting || started) {
+          return;
+        }
+        if (/download/i.test(t || '') && n && parseInt(n[2], 10) > 0) {
+          status.textContent = 'DOWNLOADING ' +
+            Math.floor(100 * parseInt(n[1], 10) / parseInt(n[2], 10)) + '%';
+        } else if (!/download/i.test(t || '') || /complete/i.test(t)) {
+          status.textContent = 'DOWNLOADED';
+        }
+      }
+    };
+  })();
+</script>
+<script async src="agenda.js"></script>
+</body>
+</html>
