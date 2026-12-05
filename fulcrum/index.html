@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Fulcrum</title>
+<!--
+  fulcrum - OURS. The browser page of the port: the other half of
+  host_web.cpp. tools/build_web.sh copies it to build/web/index.html
+  beside fulcrum.js, fulcrum.wasm and fulcrum.data.
+
+  o The frame's size is fixed when the demo starts, so the size menu
+    reloads the page with ?size=WxH; host_web.cpp's main reads
+    Module.fulcrumWidth and fulcrumHeight. The sizes are the Windows
+    dialog's, all 4:3. The canvas is that size; CSS scales it to fit,
+    4:3 kept, nearest-neighbour (image-rendering: pixelated).
+  o A black cover is over the picture while the package downloads, with
+    its percent from emscripten's "(done/total)" status. When it is in
+    (Module.demoWaiting) the cover asks for a click, which starts the
+    sound (a browser lets it start only from a click) and the load
+    (web_start). At Module.demoLoaded the cover goes and the demo runs.
+  o The Mute button and the Volume slider call web_set_music; the demo
+    calls Module.demoMusic when M, + or - change them.
+  o Fullscreen is the browser's: the button or F; Esc leaves it.
+  o When the demo ends (Module.demoEnded), at its end or on Escape, the
+    page closes the audio and offers a reload.
+  o Under the controls, two tabs: KEYS and ABOUT. The tab shown is kept
+    for the next visit where the browser allows (localStorage).
+-->
+<style>
+  html, body { margin: 0; padding: 0; background: #111; color: #999;
+               font: 13px/1.6 "Courier New", monospace; }
+  #wrap { display: flex; flex-direction: column; align-items: center;
+          gap: 8px; padding: 12px; }
+  #stage { position: relative; max-width: 100%; aspect-ratio: 4 / 3;
+           background: #000; }
+  canvas { display: block; width: 100%; height: 100%; outline: none;
+           image-rendering: pixelated; image-rendering: crisp-edges; }
+  #cover { position: absolute; left: 0; top: 0; right: 0; bottom: 0;
+           background: #000; display: flex; align-items: center;
+           justify-content: center; color: #888; font-size: 18px;
+           letter-spacing: 4px; text-align: center; }
+  #cover.ready { cursor: pointer; color: #fff; }
+  #stage:fullscreen { width: 100vw !important; height: 100vh;
+                      aspect-ratio: auto; }
+  #stage:fullscreen canvas { object-fit: contain; }
+  #stage:-webkit-full-screen { width: 100vw !important; height: 100vh;
+                               aspect-ratio: auto; }
+  #stage:-webkit-full-screen canvas { object-fit: contain; }
+  #controls { display: flex; gap: 18px; align-items: center;
+              flex-wrap: wrap; justify-content: center; }
+  #controls select, #controls button {
+    font: inherit; background: #222; color: #ccc; border: 1px solid #444;
+    padding: 2px 8px; cursor: pointer; }
+  #controls button.on { background: #555; color: #fff; }
+  #controls input[type=range] { width: 110px; vertical-align: middle; }
+  #percent { display: inline-block; width: 4ch; text-align: right; }
+  #pane { width: 100%; max-width: 92ch; border-top: 1px solid #222; }
+  #tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 0 0;
+          border-bottom: 1px solid #333; }
+  #tabs button { font: inherit; letter-spacing: 2px; cursor: pointer;
+                 background: #181818; color: #888; border: 1px solid #333;
+                 border-bottom: none; padding: 4px 12px; }
+  #tabs button.on { background: #222; color: #ddd; border-color: #555; }
+  #pages { padding: 4px 6px 24px; }
+  #pages section { display: none; }
+  #pages section.on { display: block; }
+  #pages h2 { font-size: 13px; color: #ccc; letter-spacing: 2px;
+              font-weight: normal; margin: 16px 0 6px; }
+  #pages p { margin: 0 0 10px; }
+  #pages .lead { color: #bbb; }
+  #pages .note { color: #777; }
+  a { color: #6cf; text-decoration: none; }
+  a:hover { color: #9df; }
+  table.keys { border-collapse: collapse; margin: 0 0 6px; }
+  table.keys td { padding: 0 10px; vertical-align: top; }
+  table.keys td:first-child { color: #ccc; text-align: right;
+                              white-space: nowrap; width: 10ch; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="stage">
+    <canvas id="canvas" width="640" height="480" tabindex="-1"
+            oncontextmenu="event.preventDefault()"></canvas>
+    <div id="cover"><div id="status">DOWNLOADING...</div></div>
+  </div>
+  <div id="controls">
+    <label>size <select id="size">
+      <option value="320x240">320 x 240</option>
+      <option value="400x300">400 x 300</option>
+      <option value="512x384">512 x 384</option>
+      <option value="640x480">640 x 480</option>
+      <option value="800x600">800 x 600</option>
+      <option value="1024x768">1024 x 768</option>
+    </select></label>
+    <button id="mute">mute</button>
+    <label>volume <input type="range" id="volume" min="0" max="10"
+                         step="1" value="10"> <span id="percent">100%</span></label>
+    <button id="full">fullscreen</button>
+  </div>
+  <div id="pane">
+    <div id="tabs">
+      <button data-tab="keys">KEYS</button>
+      <button data-tab="about">ABOUT</button>
+    </div>
+    <div id="pages">
+
+    <section id="tab-keys">
+    <h2>THE DEMO</h2>
+    <table class="keys">
+      <tr><td>Space</td><td>pause / resume</td></tr>
+      <tr><td>.</td><td>one step, while paused</td></tr>
+      <tr><td>G</td><td>hold to fast forward, 4x; Shift+G 8x</td></tr>
+      <tr><td>] [</td><td>the next 30 s mark, the one before</td></tr>
+      <tr><td>Shift ] [</td><td>the next part, the part before</td></tr>
+      <tr><td>M</td><td>mute</td></tr>
+      <tr><td>+ -</td><td>the volume</td></tr>
+      <tr><td>F</td><td>fullscreen; Esc leaves it</td></tr>
+      <tr><td>Esc</td><td>end the demo</td></tr>
+    </table>
+    <h2>THE FREE CAMERA</h2>
+    <table class="keys">
+      <tr><td>C</td><td>on / off (or the middle mouse button)</td></tr>
+      <tr><td>R</td><td>back to the demo's camera (or the right button)</td></tr>
+      <tr><td>W S A D</td><td>forward, back, left, right; Q E down, up</td></tr>
+      <tr><td>arrows</td><td>the same at a quarter of the speed</td></tr>
+      <tr><td>Shift</td><td>four times faster</td></tr>
+      <tr><td>drag</td><td>the view follows the mouse</td></tr>
+      <tr><td>wheel</td><td>the flying speed</td></tr>
+    </table>
+    </section>
+
+    <section id="tab-about">
+    <h2>THE FULCRUM</h2>
+    <p class="lead">A PC demo for MS-DOS by Matrix, released at
+      Mekka &amp; Symposium 1998. Code by digi, graphics and textures
+      by nero, music by Skyphos. A 3D engine of its own carries the
+      intro and the outro, a true-colour engine the long main part
+      with its 2D effects, and it ends on chains of ore melting into
+      drops before the closing scroller.
+      <a href="https://www.pouet.net/prod.php?which=313">pouet.net</a></p>
+
+    <p>This is not an emulator and not a capture. It is a port of the
+      demo's own source, which its authors released: every routine
+      that draws is translated to C, and each one is checked against
+      the original assembly, assembled and run beside it, bit for bit.
+      It reads the demo's own data file; where the demo has a number,
+      so does this. The DOS platform - the VESA screen, the timer, the
+      sound cards and the module player - is replaced by the browser.</p>
+
+    <p class="note">The differences are ours: the start screen, the
+      sizes, the pause, fast forward and jumps, and the free camera are
+      additions the demo does not have.</p>
+    </section>
+
+    </div>
+  </div>
+</div>
+<script>
+  (function () {
+    var stage = document.getElementById('stage');
+    var canvas = document.getElementById('canvas');
+    var cover = document.getElementById('cover');
+    var status = document.getElementById('status');
+    var menu = document.getElementById('size');
+    var mute = document.getElementById('mute');
+    var volume = document.getElementById('volume');
+    var percent = document.getElementById('percent');
+    var full = document.getElementById('full');
+    var tabs = document.querySelectorAll('#tabs button');
+    var m = /[?&]size=([0-9]+x[0-9]+)/.exec(location.search);
+    var choice = m ? m[1] : '640x480';
+    var w, h, d, i, muted = false, waiting = false, started = false,
+        ended = false, mod;
+
+    menu.value = choice;
+    if (menu.value !== choice) {
+      choice = '640x480';
+      menu.value = choice;
+    }
+    d = choice.split('x');
+    w = parseInt(d[0], 10);
+    h = parseInt(d[1], 10);
+    canvas.width = w;
+    canvas.height = h;
+
+    /* The picture as large as the window allows, the controls under it. */
+    function fit() {
+      var room = window.innerHeight - 90;
+      var bw = Math.min(window.innerWidth - 24, Math.max(room, 150) * 4 / 3);
+      stage.style.width = Math.floor(bw) + 'px';
+    }
+    /* One tab shown, its button lit; the choice kept for the next visit
+       where the browser allows. */
+    function showTab(name) {
+      for (i = 0; i < tabs.length; i++) {
+        var t = tabs[i].getAttribute('data-tab');
+        tabs[i].className = t === name ? 'on' : '';
+        document.getElementById('tab-' + t).className = t === name ? 'on' : '';
+      }
+      try {
+        localStorage.setItem('fulcrumTab', name);
+      } catch (e) {
+      }
+    }
+    function isFull() {
+      return document.fullscreenElement || document.webkitFullscreenElement;
+    }
+    function toggle() {
+      if (isFull()) {
+        (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+      } else {
+        (stage.requestFullscreen || stage.webkitRequestFullscreen).call(stage);
+      }
+    }
+    function show() {
+      mute.className = muted ? 'on' : '';
+      percent.textContent = (parseInt(volume.value, 10) * 10) + '%';
+    }
+    /* The page's button and slider into the demo. */
+    function push() {
+      show();
+      if (mod._web_set_music) {
+        mod._web_set_music(muted ? 1 : 0, parseInt(volume.value, 10));
+      }
+    }
+    /* The cover's click: the sound and the load; after the end, a reload. */
+    function start() {
+      if (ended) {
+        location.reload();
+        return;
+      }
+      if (!waiting || started) {
+        return;
+      }
+      started = true;
+      cover.className = '';
+      status.textContent = 'LOADING...';
+      push();
+      mod._web_start();
+      canvas.focus();
+    }
+
+    for (i = 0; i < tabs.length; i++) {
+      tabs[i].addEventListener('click', function () {
+        showTab(this.getAttribute('data-tab'));
+        this.blur();
+      });
+    }
+    try {
+      showTab(localStorage.getItem('fulcrumTab') || 'keys');
+    } catch (e) {
+      showTab('keys');
+    }
+    if (!document.querySelector('#tabs button.on')) {
+      showTab('keys');
+    }
+    menu.addEventListener('change', function () {
+      location.search = '?size=' + menu.value;
+    });
+    mute.addEventListener('click', function () {
+      muted = !muted;
+      push();
+      mute.blur();
+    });
+    volume.addEventListener('input', push);
+    volume.addEventListener('change', function () {
+      volume.blur();
+    });
+    full.addEventListener('click', function () {
+      toggle();
+      full.blur();
+    });
+    cover.addEventListener('click', start);
+    window.addEventListener('keydown', function (e) {
+      if (e.code === 'KeyF' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        toggle();
+      }
+    });
+    window.addEventListener('resize', fit);
+    fit();
+    show();
+
+    mod = window.Module = {
+      fulcrumWidth: w,
+      fulcrumHeight: h,
+      fulcrumMuted: false,
+      demoWaiting: function () {
+        waiting = true;
+        cover.className = 'ready';
+        status.textContent = 'CLICK TO START';
+      },
+      demoLoaded: function () {
+        cover.style.display = 'none';
+        canvas.focus();
+      },
+      /* M, + and - in the demo, onto the button and the slider. */
+      demoMusic: function (isMuted, tenths) {
+        muted = isMuted !== 0;
+        if (document.activeElement !== volume) {
+          volume.value = tenths;
+        }
+        show();
+      },
+      demoFailed: function (text) {
+        status.textContent = text.toUpperCase();
+      },
+      demoEnded: function () {
+        ended = true;
+        if (mod.fulcrumAudio) {
+          mod.fulcrumAudio.close();
+        }
+        if (isFull()) {
+          toggle();
+        }
+        status.textContent = 'THE END - CLICK TO WATCH AGAIN';
+        cover.className = 'ready';
+        cover.style.display = '';
+      },
+      canvas: canvas,
+      print: function (t) { console.log(t); },
+      printErr: function (t) { console.error(t); },
+      /* The download as a percent. */
+      setStatus: function (t) {
+        var n = /\((\d+)\/(\d+)\)/.exec(t || '');
+
+        if (waiting || started) {
+          return;
+        }
+        if (/download/i.test(t || '') && n && parseInt(n[2], 10) > 0) {
+          status.textContent = 'DOWNLOADING ' +
+            Math.floor(100 * parseInt(n[1], 10) / parseInt(n[2], 10)) + '%';
+        }
+      }
+    };
+  })();
+</script>
+<script async src="fulcrum.js"></script>
+</body>
+</html>
